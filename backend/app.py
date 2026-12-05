@@ -7,12 +7,38 @@ from dotenv import load_dotenv
 from groq import Groq
 from database import init_db, update_order_status, get_user, create_user
 import re
+import hmac
+from flask_limiter import Limiter
 
 load_dotenv()
 
 app = Flask(__name__)
 CORS(app)  
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024  # 2 MB limit
+APP_KEY = os.getenv("GC_APP_KEY", "")
+
+
+@app.before_request
+def require_app_key():
+    # Health check and CORS preflight stay open; everything else needs the key when one is set
+    if request.path == "/health" or request.method == "OPTIONS":
+        return None
+    if APP_KEY and not hmac.compare_digest(
+        request.headers.get("X-GC-Key", "").encode(), APP_KEY.encode()
+    ):
+        return jsonify({"error": "unauthorized"}), 401
+
+
+# One shared bucket protects your Groq quota (raise the numbers if you get more users)
+limiter = Limiter(key_func=lambda: "global", app=app,
+                  default_limits=["20 per minute", "300 per hour"],
+                  storage_uri="memory://")
+
+
+@app.get("/health")
+@limiter.exempt
+def health():
+    return jsonify({"ok": True})
 with app.app_context():
     init_db()
 

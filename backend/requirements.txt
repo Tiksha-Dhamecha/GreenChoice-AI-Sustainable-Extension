@@ -2,3 +2,5 @@ flask
 flask-cors
 python-dotenv
 groq>=0.8.1
+gunicorn
+flask-limiter

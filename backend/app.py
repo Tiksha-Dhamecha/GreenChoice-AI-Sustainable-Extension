@@ -666,6 +666,52 @@ def analyze():
 def ai_score_alternatives(names: list[str]) -> list[dict]:
     return [{"name": name, **assess(name)} for name in names]
 
+@app.post("/analyze_text")
+def analyze_text():
+    """Android: raw text read off a shopping screen -> same scoring as /analyze."""
+    payload = request.get_json(silent=True) or {}
+    screen_text = (payload.get("screen_text") or "").strip()
+    if len(screen_text) < 20:
+        return jsonify({"error": "screen_text required"}), 400
+
+    prompt = f"""Below is raw text read from a phone screenshot of a shopping app. It mixes interface noise (search bar, buttons, menus, ratings, delivery and offer text) with product details.
+
+Screen text:
+{screen_text[:4000]}
+
+Extract the ONE main product the shopper is viewing. Use only what the text says; do not guess or add details.
+Return JSON only:
+{{"found": true or false,
+  "title": "full product name exactly as shown, including the brand",
+  "description": "the product details, features and material text shown for it, joined into one string, or empty",
+  "material": "material or fabric only if the text states it, else empty"}}
+If the screen does not show a single product (for example a home page, cart or search list), return {{"found": false, "title": "", "description": "", "material": ""}}."""
+    try:
+        d = parse_json(groq_json_completion(prompt))
+        if not isinstance(d, dict):
+            raise ValueError("unexpected response shape")
+    except Exception as e:
+        print("analyze_text extract failed:", e, flush=True)
+        return jsonify({"error": "Could not read the product, try again"}), 503
+
+    title = str(d.get("title") or "").strip()
+    if not d.get("found") or not title:
+        return jsonify({"error": "no_product", "message": "No single product found on screen"}), 422
+
+    description = str(d.get("description") or "")
+    material = str(d.get("material") or "")
+    ai = score_products([{"title": title, "url": "", "description": description,
+                          "material": material}])[0]
+    if not ai:
+        return jsonify({"error": "Scoring unavailable, try again"}), 503
+    if ai.get("explainV") != EXPLAIN_VERSION:
+        ai = add_explanation(ai, score_key("", title), " ".join([title, description]))
+
+    keys = ("numericScore", "grade", "materials", "carbonFootprintKg", "waterUsageLiters",
+            "explanation", "used", "confidence", "positiveFactors", "negativeFactors")
+    out = {k: ai.get(k) for k in keys}
+    out["detectedTitle"] = title
+    return jsonify(out)
 
 @app.post("/alternatives")
 def alternatives():

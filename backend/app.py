@@ -810,6 +810,97 @@ Return at most 10 products. If no products are shown, return {{"products": []}}.
         return jsonify({"error": "Scoring unavailable, try again"}), 503
     ranked.sort(key=lambda r: float(r.get("numericScore") or 0), reverse=True)
     return jsonify({"ranked": ranked, "count": len(ranked)})
+@app.post("/best_across_screens")
+def best_across_screens():
+    """Android: OCR lines from several screens captured while scrolling -> products found once, scored, ranked."""
+    payload = request.get_json(silent=True) or {}
+    screens, total = [], 0
+    for s in (payload.get("screens") or [])[:6]:
+        raw_lines = (s.get("lines") if isinstance(s, dict) else None) or []
+        lines = []
+        for item in raw_lines[:80]:
+            try:
+                text = str(item.get("text") or "").strip()[:160]
+                if text and total < 250:
+                    lines.append({"id": int(item["id"]), "x": int(item.get("x", 0)),
+                                  "y": int(item.get("y", 0)), "text": text})
+                    total += 1
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+        screens.append(lines)
+    if total < 5:
+        return jsonify({"error": "no_product", "message": "Not enough text on screen"}), 422
+
+    valid = [{l["id"] for l in lines} for lines in screens]
+    blocks = []
+    for n, lines in enumerate(screens, start=1):
+        body = "\n".join(f'{l["id"]}|{l["x"]},{l["y"]}|{l["text"]}' for l in lines)
+        blocks.append(f"== Screen {n} ==\n{body}")
+    listing = "\n\n".join(blocks)
+    prompt = f"""Below are text lines read from several phone screenshots, taken while a shopper scrolled through a shopping app's product list. Screens are separated by headers. Each line is: id|x,y|text, where x,y is the line's position on that screen in pixels. Ids restart at 0 on every screen.
+
+{listing}
+
+Screens overlap while scrolling, so the same product can appear on more than one screen. List each product only once.
+Find the individual products shown. Ignore menus, the search bar, filters, banners, sponsored labels and delivery text that do not belong to a product. Use only what the text says; do not guess.
+For each product return:
+- title: the product name as shown, including the brand
+- screen: the screen number where its name appears
+- lineIds: the ids, on that screen, of the lines that belong to the product's name and card
+Lines of one card sit close together on screen, so use the x,y positions to keep neighbouring cards apart, including cards side by side in a grid.
+Return JSON only: {{"products": [{{"title": "...", "screen": 1, "lineIds": [0, 1]}}]}}
+Return at most 15 products. If no products are shown, return {{"products": []}}."""
+    try:
+        d = parse_json(groq_json_completion(prompt))
+        raw = d.get("products") if isinstance(d, dict) else None
+        if not isinstance(raw, list):
+            raise ValueError("unexpected response shape")
+    except Exception as e:
+        print("best_across_screens extract failed:", e, flush=True)
+        return jsonify({"error": "Could not read the products, try again"}), 503
+
+    products, seen = [], set()
+    for p in raw[:20]:
+        if not isinstance(p, dict):
+            continue
+        title = str(p.get("title") or "").strip()
+        try:
+            screen = int(p.get("screen"))
+        except (TypeError, ValueError):
+            continue
+        if not title or not 1 <= screen <= len(screens):
+            continue
+        ids = []
+        for i in p.get("lineIds") or []:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if i in valid[screen - 1]:
+                ids.append(i)
+        key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+        if ids and key and key not in seen:
+            seen.add(key)
+            products.append({"title": title, "screen": screen, "lineIds": ids})
+    products = products[:15]
+    if not products:
+        return jsonify({"error": "no_product", "message": "No products found on screen"}), 422
+    if len(products) < 2:
+        return jsonify({"error": "not_enough_products", "message": "Only one product seen"}), 422
+
+    scored = score_products([{"title": p["title"], "url": "", "description": "", "material": ""}
+                             for p in products])
+    ranked = []
+    for p, s in zip(products, scored):
+        if not s:
+            continue
+        ranked.append({**p, "numericScore": s["numericScore"], "grade": s["grade"],
+                       "materials": s.get("materials", []), "confidence": s.get("confidence", "medium")})
+    if len(ranked) < 2:
+        return jsonify({"error": "Scoring unavailable, try again"}), 503
+    ranked.sort(key=lambda r: float(r.get("numericScore") or 0), reverse=True)
+    return jsonify({"ranked": ranked, "count": len(ranked), "screens": len(screens)})
+
 @app.post("/alternatives")
 def alternatives():
     """

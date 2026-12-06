@@ -739,6 +739,77 @@ If the screen does not show a single product (for example a home page, cart or s
     out["detectedTitle"] = title
     return jsonify(out)
 
+@app.post("/best_on_screen")
+def best_on_screen():
+    """Android: OCR lines from a product-list screen -> products found, scored, ranked (best first)."""
+    payload = request.get_json(silent=True) or {}
+    lines = []
+    for item in (payload.get("lines") or [])[:150]:
+        try:
+            text = str(item.get("text") or "").strip()[:160]
+            if text:
+                lines.append({"id": int(item["id"]), "x": int(item.get("x", 0)),
+                              "y": int(item.get("y", 0)), "text": text})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    if len(lines) < 5:
+        return jsonify({"error": "no_product", "message": "Not enough text on screen"}), 422
+
+    valid_ids = {l["id"] for l in lines}
+    listing = "\n".join(f'{l["id"]}|{l["x"]},{l["y"]}|{l["text"]}' for l in lines)
+    prompt = f"""Below are text lines read from a phone screenshot of a shopping app's product list or search results. Each line is: id|x,y|text, where x,y is the line's position on screen in pixels.
+
+{listing}
+
+Find the individual products shown. Each product card has a name, and usually a price, rating and offers. Ignore menus, the search bar, filters, banners, sponsored labels and delivery text that do not belong to a product. Use only what the text says; do not guess.
+For each product return:
+- title: the product name as shown, including the brand
+- price: the price as shown, or ""
+- lineIds: the ids of ALL lines that belong to that product's card (name, price, rating, offers, badges)
+Lines of one card sit close together on screen, so use the x,y positions to keep neighbouring cards apart, including cards side by side in a grid.
+Return JSON only: {{"products": [{{"title": "...", "price": "...", "lineIds": [0, 1, 2]}}]}}
+Return at most 10 products. If no products are shown, return {{"products": []}}."""
+    try:
+        d = parse_json(groq_json_completion(prompt))
+        raw = d.get("products") if isinstance(d, dict) else None
+        if not isinstance(raw, list):
+            raise ValueError("unexpected response shape")
+    except Exception as e:
+        print("best_on_screen extract failed:", e, flush=True)
+        return jsonify({"error": "Could not read the products, try again"}), 503
+
+    products = []
+    for p in raw[:10]:
+        if not isinstance(p, dict):
+            continue
+        title = str(p.get("title") or "").strip()
+        ids = []
+        for i in p.get("lineIds") or []:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if i in valid_ids:
+                ids.append(i)
+        if title and ids:
+            products.append({"title": title, "price": str(p.get("price") or ""), "lineIds": ids})
+    if not products:
+        return jsonify({"error": "no_product", "message": "No products found on screen"}), 422
+    if len(products) < 2:
+        return jsonify({"error": "not_enough_products", "message": "Only one product visible"}), 422
+
+    scored = score_products([{"title": p["title"], "url": "", "description": "", "material": ""}
+                             for p in products])
+    ranked = []
+    for p, s in zip(products, scored):
+        if not s:
+            continue
+        ranked.append({**p, "numericScore": s["numericScore"], "grade": s["grade"],
+                       "materials": s.get("materials", []), "confidence": s.get("confidence", "medium")})
+    if len(ranked) < 2:
+        return jsonify({"error": "Scoring unavailable, try again"}), 503
+    ranked.sort(key=lambda r: float(r.get("numericScore") or 0), reverse=True)
+    return jsonify({"ranked": ranked, "count": len(ranked)})
 @app.post("/alternatives")
 def alternatives():
     """

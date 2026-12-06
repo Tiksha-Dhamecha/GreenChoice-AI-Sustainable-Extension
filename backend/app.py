@@ -883,6 +883,34 @@ Return at most 15 products. If no products are shown, return {{"products": []}}.
             seen.add(key)
             products.append({"title": title, "screen": screen, "lineIds": ids})
     products = products[:15]
+        # A line can belong to only one product: give any shared line to the nearest product
+    for p in products:
+        p["lineIds"] = sorted(set(p["lineIds"]))
+    pos = {(n, l["id"]): (l["x"], l["y"])
+           for n, lines in enumerate(screens, start=1) for l in lines}
+    owners = {}
+    for idx, p in enumerate(products):
+        for i in p["lineIds"]:
+            owners.setdefault((p["screen"], i), []).append(idx)
+
+    def centre(idx):
+        p = products[idx]
+        pts = [pos[(p["screen"], i)] for i in p["lineIds"] if len(owners[(p["screen"], i)]) == 1]
+        if not pts:
+            return None
+        return (sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts))
+
+    centres = [centre(idx) for idx in range(len(products))]
+    for (screen, i), idxs in owners.items():
+        if len(idxs) < 2:
+            continue
+        x, y = pos[(screen, i)]
+        keep = min(idxs, key=lambda k: float("inf") if centres[k] is None
+                   else (centres[k][0] - x) ** 2 + (centres[k][1] - y) ** 2)
+        for k in idxs:
+            if k != keep:
+                products[k]["lineIds"] = [j for j in products[k]["lineIds"] if j != i]
+    products = [p for p in products if p["lineIds"]]
     if not products:
         return jsonify({"error": "no_product", "message": "No products found on screen"}), 422
     if len(products) < 2:

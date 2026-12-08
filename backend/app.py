@@ -687,7 +687,7 @@ def analyze():
         text = " ".join([title, payload.get("description") or ""])
         ai = add_explanation(ai, score_key(payload.get("url") or "", title), text)
     keys = ("numericScore", "grade", "materials", "carbonFootprintKg", "waterUsageLiters",
-            "explanation", "used", "confidence", "positiveFactors", "negativeFactors")
+            "explanation", "used", "confidence", "positiveFactors", "negativeFactors", "factors")
     return jsonify({k: ai.get(k) for k in keys})
 def ai_score_alternatives(names: list[str]) -> list[dict]:
     return [{"name": name, **assess(name)} for name in names]
@@ -734,7 +734,7 @@ If the screen does not show a single product (for example a home page, cart or s
         ai = add_explanation(ai, score_key("", title), " ".join([title, description]))
 
     keys = ("numericScore", "grade", "materials", "carbonFootprintKg", "waterUsageLiters",
-            "explanation", "used", "confidence", "positiveFactors", "negativeFactors")
+            "explanation", "used", "confidence", "positiveFactors", "negativeFactors", "factors")
     out = {k: ai.get(k) for k in keys}
     out["detectedTitle"] = title
     return jsonify(out)
